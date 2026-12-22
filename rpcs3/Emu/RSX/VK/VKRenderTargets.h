@@ -187,10 +187,11 @@ namespace vk
 			}
 
 			// Workarounds to force transition to GENERAL to decompress.
-			// Fixes corruption in FBO loops for ANV and RADV.
+			// Fixes corruption in FBO loops for Intel (Windows & ANV) and RADV.
 			switch (vk::get_driver_vendor())
 			{
 			case driver_vendor::ANV:
+			case driver_vendor::INTEL:
 				if (const auto format_features = vk::get_current_renderer()->get_format_properties(format);
 					format_features.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)
 				{
@@ -210,7 +211,6 @@ namespace vk
 				rsx_log.error("Unknown driver vendor!");
 				[[ fallthrough ]];
 			case driver_vendor::NVIDIA:
-			case driver_vendor::INTEL:
 			case driver_vendor::MVK:
 			case driver_vendor::DOZEN:
 			case driver_vendor::LAVAPIPE:

@@ -1859,6 +1859,61 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				}
 			}
 
+			// Automatic optimization profile for Ryu ga Gotoku Kenzan! / Yakuza Kenzan! on Intel Arc 140T + Core Ultra 7 255H
+			const auto is_yakuza_kenzan = [](std::string_view id, std::string_view title) -> bool
+			{
+				if (id == "BLJM60064" || id == "BLJM55005" || id == "BLJM61010" ||
+					id == "BLAS50051" || id == "BLAS50052" || id == "BLKS20058" ||
+					id == "NPJB90090" || id == "NPJB90091")
+				{
+					return true;
+				}
+
+				if (title.find("見参") != std::string_view::npos)
+				{
+					return true;
+				}
+
+				const std::string lower_title = fmt::to_lower(title);
+				return lower_title.find("kenzan") != std::string::npos;
+			};
+
+			if (is_yakuza_kenzan(m_title_id, m_title))
+			{
+				bool has_explicit_fp16_override = false;
+				if (!m_config_path.empty())
+				{
+					if (fs::file custom_file{m_config_path})
+					{
+						has_explicit_fp16_override = custom_file.to_string().find("Disable Native Float16:") != std::string::npos;
+					}
+				}
+
+				if (!has_explicit_fp16_override)
+				{
+					// Fixes Kenzan cutscene / Rakugai / Kawaramachi red tint bug without forcing slow Ultra shader precision
+					g_cfg.video.disable_native_float16.set(true);
+				}
+
+				if (m_config_path.empty())
+				{
+					sys_log.success("Applying Yakuza Kenzan! + Intel Arc 140T / Core Ultra 7 255H optimized profile for %s (%s)", m_title_id, m_title);
+#if defined(HAVE_VULKAN)
+					g_cfg.video.renderer.set(video_renderer::vulkan);
+#endif
+					g_cfg.video.antialiasing_level.set(msaa_level::none);
+					g_cfg.video.shadermode.set(shader_mode::async_with_interpreter);
+					g_cfg.video.shader_precision.set(gpu_preset_level::high);
+					g_cfg.video.resolution_scale_percent.set(150); // 1920x1080 internal (sweet spot for Arc 140T 8 Xe-cores)
+					g_cfg.video.output_scaling.set(output_scaling_mode::fsr);
+					g_cfg.video.rcas_sharpening_intensity.set(50);
+					g_cfg.video.anisotropic_level_override.set(16);
+					g_cfg.core.thread_scheduler.set(thread_scheduler_mode::old);
+					g_cfg.core.spu_block_size.set(spu_block_size_type::safe);
+					g_cfg.core.preferred_spu_threads.set(0);
+				}
+			}
+
 			// Disable incompatible settings
 			fixup_settings(&_psf);
 

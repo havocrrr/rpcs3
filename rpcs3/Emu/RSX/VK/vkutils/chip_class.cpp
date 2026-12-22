@@ -72,14 +72,22 @@ namespace vk
 
 		// INTEL DG2+ cards. See https://github.com/torvalds/linux/blob/d88520ad73b79e71e3ddf08de335b8520ae41c5c/include/drm/i915_pciids.h#L702
 		// Naming on DG2 is pretty consistent, XX9X is mobile arc, XXAX is desktop and XXBX is Pro
-		table.add(0x5690, 0x5692, chip_class::INTEL_alchemist); // G10M
-		table.add(0x56A0, 0x56A2, chip_class::INTEL_alchemist); // G10
-		table.add(0x5693, 0x5695, chip_class::INTEL_alchemist); // G11M
-		table.add(0x56A5, 0x56A6, chip_class::INTEL_alchemist); // G11
-		table.add(0x56B0, 0x56B1, chip_class::INTEL_alchemist); // G11-Pro
-		table.add(0x5696, 0x5697, chip_class::INTEL_alchemist); // G12M
-		table.add(0x56A3, 0x56A4, chip_class::INTEL_alchemist); // G12
-		table.add(0x56B2, 0x56B3, chip_class::INTEL_alchemist); // G12-Pro
+		table.add(0x5690, 0x5698, chip_class::INTEL_alchemist); // G10M / G11M / G12M
+		table.add(0x56A0, 0x56A6, chip_class::INTEL_alchemist); // G10 / G11 / G12
+		table.add(0x56B0, 0x56B3, chip_class::INTEL_alchemist); // G11-Pro / G12-Pro
+		table.add(0x56C0, 0x56C2, chip_class::INTEL_alchemist); // ATS-M
+
+		// Meteor Lake & Arrow Lake Xe-LPG / Xe-LPG+ integrated Arc GPUs (including 0x7D51 Arc 140T)
+		table.add(0x7D40, 0x7D45, chip_class::INTEL_alchemist); // MTL / ARL-U Xe-LPG
+		table.add(0x7D50, 0x7D55, chip_class::INTEL_alchemist); // MTL / ARL-H Arc 130T / 140T (0x7D51)
+		table.add(0x7D60, 0x7D67, chip_class::INTEL_alchemist); // MTL / ARL-S Xe-LPG
+		table.add(0x7DD0, 0x7DD5, chip_class::INTEL_alchemist); // ARL Xe-LPG+
+
+		// Lunar Lake, Battlemage, and Panther Lake Xe2+ Arc GPUs
+		table.add(0x6420,         chip_class::INTEL_xe2);       // LNL Xe2
+		table.add(0x64A0,         chip_class::INTEL_xe2);       // LNL Arc 130V / 140V
+		table.add(0x64B0,         chip_class::INTEL_xe2);       // LNL Xe2
+		table.add(0xE202, 0xE212, chip_class::INTEL_xe2);       // BMG B570 / B580
 
 		return table;
 	}();

@@ -131,6 +131,8 @@ namespace vk
 		VmaAllocator m_allocator;
 		std::array<VmaBudget, VK_MAX_MEMORY_HEAPS> stats;
 		u32 m_rebar_heap_idx = UINT32_MAX;
+		u32 m_budget_frame_idx = 0;
+		bool m_use_memory_budget = false;
 	};
 
 

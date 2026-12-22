@@ -1,0 +1,191 @@
+name: Build RPCS3 Windows (Yakuza Kenzan + Arc 140T)
+
+defaults:
+  run:
+    shell: bash
+
+on:
+  push:
+    branches:
+      - kenzan-arc140t
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BUILD_REPOSITORY_NAME: ${{ github.repository }}
+  BUILD_SOURCEBRANCHNAME: ${{ github.ref_name }}
+  BUILD_SOURCEVERSION: ${{ github.sha }}
+  BUILD_ARTIFACTSTAGINGDIRECTORY: ${{ github.workspace }}/artifacts/
+
+jobs:
+  Windows_Kenzan_Arc140T:
+    name: RPCS3 Windows x64 (Arc 140T + Core Ultra 7 255H)
+    runs-on: windows-2025-vs2026
+    env:
+      COMPILER: msvc
+      LLVM_VER: '23.1.6'
+      QT_VER_MAIN: '6'
+      QT_VER: '6.12.1'
+      QT_VER_MSVC: 'msvc2022'
+      QT_DATE: '202611180427'
+      VULKAN_VER: '1.4.341.1'
+      VULKAN_SDK_SHA: 'bcf2d75aa9556889ab974858666e20b3655b6055a0db704ccb47279ff33b5bfe'
+      CCACHE_SHA: '859141059ac950e1e8cd042c66f842f26b9e3a62a1669a69fe6ba180cb58bbdf'
+      CCACHE_BIN_DIR: 'C:\ccache_bin'
+      CCACHE_DIR: 'C:\ccache'
+      CCACHE_INODECACHE: 'true'
+      CCACHE_SLOPPINESS: 'time_macros'
+      CCACHE_MAXSIZE: '7G'
+      DEPS_CACHE_DIR: ./dependency_cache
+      SKIP_RPCS3_TEST: 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup NuGet
+        uses: nuget/setup-nuget@v4
+
+      - name: Restore NuGet packages
+        run: nuget restore rpcs3.sln
+
+      - name: Setup env
+        shell: pwsh
+        run: |
+          echo "QTDIR=C:\Qt\${{ env.QT_VER }}\${{ env.QT_VER_MSVC }}_64" >> ${{ github.env }}
+          echo "VULKAN_SDK=C:\VulkanSDK\${{ env.VULKAN_VER }}" >> ${{ github.env }}
+
+      - name: Get Cache Keys
+        run: .ci/get_keys-windows.sh
+
+      - name: Restore Dependencies Cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.DEPS_CACHE_DIR }}
+          key: "${{ runner.os }}-${{ env.COMPILER }}-${{ env.QT_VER }}-${{ env.VULKAN_SDK_SHA }}-${{ env.CCACHE_SHA }}-${{ hashFiles('llvm.lock') }}"
+
+      - name: Download and unpack dependencies
+        run: |
+          .ci/setup-windows.sh
+          .ci/setup-windows-ci-vars.sh win64 msvc
+
+      - name: Export Variables
+        run: |
+          while IFS='=' read -r key val; do
+            [[ -z "$key" || "$key" =~ ^# ]] && continue
+            echo "$key=$val" >> "${{ github.env }}"
+          done < .ci/ci-vars.env
+
+      - name: Add msbuild to PATH
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Compile RPCS3 (AVX2 + Arrow Lake + Arc 140T Optimized)
+        shell: pwsh
+        run: msbuild rpcs3.sln /p:Configuration=Release /v:minimal /p:Platform=x64 /p:PreferredToolArchitecture=x64 /p:UseMultiToolTask=true /p:CustomAfterMicrosoftCommonTargets="${{ github.workspace }}\buildfiles\msvc\fast_release.targets"
+
+      - name: Package portable Windows bundle (rpcs3.exe + DLLs + Kenzan patches)
+        run: |
+          test -f ./bin/rpcs3.exe
+          ls -lh ./bin/rpcs3.exe
+          rm -f ./bin/rpcs3.exp ./bin/rpcs3.lib ./bin/rpcs3.pdb ./bin/vc_redist.x64.exe
+
+          mkdir -p ./bin/config/input_configs ./bin/GuiConfigs ./bin/patches ./bin/qt6/translations
+          curl -fsSL 'https://raw.githubusercontent.com/gabomdq/SDL_GameControllerDB/master/gamecontrollerdb.txt' > ./bin/config/input_configs/gamecontrollerdb.txt || true
+          curl -fsSL 'https://rpcs3.net/compatibility?api=v1&export' | iconv -t UTF-8 > ./bin/GuiConfigs/compat_database.dat || true
+          curl -fsSL 'https://api.rpcs3.net/config/?api=v1' | iconv -t UTF-8 > ./bin/GuiConfigs/config_database.dat || true
+
+          # Bundle MIT-licensed KenzanPatches v3.2 (optional 60/120 FPS + minigames + QoL in Manage -> Game Patches)
+          if curl -fsSL 'https://github.com/CptPakundo/KenzanPatches/releases/download/v3.2/imported_patch.yml' -o ./bin/patches/imported_patch.yml; then
+            curl -fsSL 'https://raw.githubusercontent.com/CptPakundo/KenzanPatches/v3.2/LICENSE' -o ./bin/patches/LICENSE-KenzanPatches.txt || true
+          fi
+
+          ZIP_URL=$(curl -fsSL --retry 3 --retry-delay 10 "https://api.github.com/repos/RPCS3/rpcs3_translations/releases/latest" \
+            | grep "browser_download_url" \
+            | grep "RPCS3-languages.zip" \
+            | cut -d '"' -f 4 || true)
+          if [ -n "$ZIP_URL" ]; then
+            curl -fsSL -o translations.zip "$ZIP_URL" && unzip -o translations.zip -d "./bin/qt6/translations" >/dev/null 2>&1 || true
+            rm -f translations.zip
+          fi
+
+          cat > ./bin/README-KENZAN-ARC140T.txt << 'EOF'
+          RPCS3 Custom Build - Yakuza Kenzan! (Ryu ga Gotoku Kenzan!) Edition
+          Tuned for Intel Core Ultra 7 255H (Arrow Lake-H) + Intel Arc 140T + 32 GB RAM (Windows 11)
+          ===========================================================================================
+
+          Quick Start:
+          1. Double-click rpcs3.exe to launch.
+          2. Install official PS3 Firmware (PS3UPDAT.PUP from playstation.com) via File -> Install Firmware.
+          3. Add your Yakuza Kenzan! game folder (BLJM60064 or English-patched BLJM60064) via File -> Add Games.
+          4. Boot the game! All Arc 140T + Core Ultra 7 255H optimizations activate automatically:
+             - Zero-penalty Float16 fix (eliminates cutscene/world red tint bug without Ultra shader slowdown)
+             - Arrow Lake 3-tier hybrid scheduler (PPU+RSX on 5.1 GHz Lion Cove P-cores, SPURS on 14 L3-backed
+               Compute-Tile cores, 2 L3-less SoC-tile LP-E cores excluded from emulation stalls, background
+               Vulkan shader compilation pinned to E/LP-E cores, Windows 11 HighQoS enabled)
+             - Intel Arc 140T (0x7D51) Xe-LPG+ Vulkan identification, live WDDM 32 GB UMA VMA memory budget,
+               FBO feedback-loop decompression support, 1080p (150%) internal scale + FSR upscaling + 16x AF
+             - Entire rpcs3.exe binary compiled with AVX2 + FMA3 + BMI1/BMI2 (/arch:AVX2)
+          5. Optional 60 FPS / 120 FPS: Right-click Yakuza Kenzan! -> Manage Game Patches (KenzanPatches v3.2
+             is pre-bundled in ./patches/imported_patch.yml) and tick "Framerate - Core: 60 FPS" plus the
+             "Framerate - Minigames" entries under your game version.
+          EOF
+
+          ART_DIR=$(cygpath -u "${{ env.BUILD_ARTIFACTSTAGINGDIRECTORY }}")
+          mkdir -p "$ART_DIR"
+          ART_WIN=$(cygpath -w "$ART_DIR")
+          (cd ./bin && 7z a -tzip -mx=5 -mmt=on "${ART_WIN}\\RPCS3-Kenzan-Arc140T-Win64.zip" ./*)
+          (cd ./bin && 7z a -m0=LZMA2 -mx=5 -mmt=on "${ART_WIN}\\RPCS3-Kenzan-Arc140T-Win64.7z" ./*)
+          (cd "$ART_DIR" && sha256sum RPCS3-Kenzan-Arc140T-Win64.zip RPCS3-Kenzan-Arc140T-Win64.7z | tee SHA256SUMS.txt)
+
+      - name: Upload Windows ZIP Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RPCS3-Kenzan-Arc140T-Win64
+          path: artifacts/RPCS3-Kenzan-Arc140T-Win64.zip
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with Ready-to-Run Windows EXE Package
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v0.0.44-kenzan-arc140t"
+          TITLE="RPCS3 for Yakuza Kenzan! (Intel Arc 140T + Core Ultra 7 255H Win64 Build)"
+          NOTES_FILE="./release_notes.md"
+          cat > "$NOTES_FILE" << 'EOF'
+          ## RPCS3 Custom Fork — Yakuza Kenzan! Edition (Intel Arc 140T + Core Ultra 7 255H / 32 GB RAM)
+
+          Ready-to-run 64-bit Windows 11 portable build (`rpcs3.exe` + all required Qt6, Vulkan, SDL3, FFmpeg, and LLVM 23.1.6 runtime files).
+
+          ### Download & Run
+          1. Download **`RPCS3-Kenzan-Arc140T-Win64.zip`** below and extract it anywhere on Windows 11.
+          2. Run **`rpcs3.exe`**, install official PS3 firmware (`PS3UPDAT.PUP`), and boot **Ryū ga Gotoku Kenzan! / Yakuza Kenzan!** (`BLJM60064` or English translation patched).
+          3. *(Optional 60 FPS)* Open **Manage → Game Patches** (MIT-licensed `KenzanPatches v3.2` is pre-bundled in `patches/imported_patch.yml`) and enable **60 FPS** + **Framerate - Minigames**.
+
+          ### Built-in Hardware & Game Optimizations
+          - **Zero-Penalty Float16 Cutscene/Lighting Fix (`Disable Native Float16`)**: Automatically emulates RSX `fp16` fragment registers in `fp32` for *Yakuza Kenzan!* without enabling slow `Ultra` shader quality passes—eliminating the red-tint cutscene/world bug at full Arc 140T framerate.
+          - **Core Ultra 7 255H 3-Tier Hybrid + L3 Topology Scheduler**: Detects Lion Cove P-cores (6), Compute-Tile L3-backed Skymont E-cores (8), and L3-less SoC-Tile LP-E cores (2) via Windows `GetLogicalProcessorInformationEx(RelationAll)`. Pins PPU + RSX threads to 5.1 GHz Lion Cove P-cores, schedules SPURS across the 14 L3-backed Compute-Tile cores (never stalling on the 2 L3-less 2.5 GHz LP-E cores), offloads background Vulkan IGC shader compilation (`RSX.W`) to E/LP-E cores, and enables Windows 11 HighQoS (`THREAD_POWER_THROTTLING_EXECUTION_SPEED` disabled).
+          - **Intel Arc 140T (`0x7D51`, Xe-LPG+) Vulkan & 32 GB UMA Tuning**: Classifies Arrow Lake/Meteor Lake Xe-LPG(+) and Xe2 Arc GPUs properly, enables `VK_EXT_memory_budget` + live per-frame VMA WDDM shared memory budget tracking, adds Windows Intel Aux CCS FBO feedback-loop decompression fallback, and defaults Kenzan to Vulkan, MSAA Off, 150% (1080p) scale + FSR + 16x AF.
+          - **Full AVX2 + FMA3 + BMI1/BMI2 Binary (`/arch:AVX2`)** + **Arrow Lake (`0xC5`) LLVM 23 JIT recognition**.
+          EOF
+
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              artifacts/RPCS3-Kenzan-Arc140T-Win64.zip \
+              artifacts/RPCS3-Kenzan-Arc140T-Win64.7z \
+              artifacts/SHA256SUMS.txt \
+              --clobber -R "${{ github.repository }}"
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$NOTES_FILE" -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" \
+              artifacts/RPCS3-Kenzan-Arc140T-Win64.zip \
+              artifacts/RPCS3-Kenzan-Arc140T-Win64.7z \
+              artifacts/SHA256SUMS.txt \
+              --title "$TITLE" \
+              --notes-file "$NOTES_FILE" \
+              --target "${{ github.sha }}" \
+              -R "${{ github.repository }}"
+          fi

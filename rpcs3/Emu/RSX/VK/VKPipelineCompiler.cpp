@@ -35,6 +35,7 @@ namespace vk
 	void pipe_compiler::operator()()
 	{
 		thread_ctrl::scoped_priority low_prio(-1);
+		thread_ctrl::set_thread_affinity_mask(thread_ctrl::get_background_affinity_mask());
 
 		while (thread_ctrl::state() != thread_state::aborting)
 		{

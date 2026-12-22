@@ -606,7 +606,10 @@ std::string jit_compiler::cpu(std::string_view _cpu)
 			m_cpu == "rocketlake" ||
 			m_cpu == "alderlake" ||
 			m_cpu == "raptorlake" ||
-			m_cpu == "meteorlake")
+			m_cpu == "meteorlake" ||
+			m_cpu == "arrowlake" ||
+			m_cpu == "arrowlake-s" ||
+			m_cpu == "lunarlake")
 		{
 			// Downgrade if AVX is not supported by some chips
 			if (!utils::has_avx())
@@ -1060,6 +1063,30 @@ const char * fallback_cpu_detection()
 		}
 		if (!utils::has_avx512())
 		{
+			if (family == 0x6)
+			{
+				switch (model)
+				{
+				case 0xB5: // Arrow Lake-U
+				case 0xC5: // Arrow Lake-H (Core Ultra 200H, including 255H)
+				case 0xC6: // Arrow Lake-S
+					return "arrowlake";
+				case 0xBD: // Lunar Lake
+					return "lunarlake";
+				case 0xAA: // Meteor Lake-P/H
+				case 0xAC: // Meteor Lake-S
+					return "meteorlake";
+				case 0x97: // Alder Lake-S
+				case 0x9A: // Alder Lake-P
+				case 0xB7: // Raptor Lake-S
+				case 0xBA: // Raptor Lake-P
+				case 0xBE: // Alder Lake-N
+				case 0xBF: // Raptor Lake-S
+					return "alderlake";
+				default:
+					break;
+				}
+			}
 			return "skylake";
 		}
 		if (utils::has_avx512_icl())

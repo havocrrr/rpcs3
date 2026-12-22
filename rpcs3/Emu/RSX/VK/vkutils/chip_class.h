@@ -39,6 +39,7 @@ namespace vk
 		// INTEL
 		INTEL_generic,
 		INTEL_alchemist,
+		INTEL_xe2,
 		_INTEL_ENUM_MAX_, // Do not insert INTEL enums beyond this point
 	};
 

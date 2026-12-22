@@ -645,8 +645,8 @@ void VKFragmentProgram::Decompile(const RSXFragmentProgram& prog)
 	const auto precision = g_cfg.video.shader_precision.get();
 	decompiler.device_props.shader_precision = precision;
 
-	// Ultra keeps the emulated f16 path using f32 as it allows 1:1 accuracy with RSX
-	if (precision != gpu_preset_level::ultra)
+	// Ultra (or explicit Disable Native Float16, e.g. for Yakuza Kenzan) keeps the emulated f16 path using f32
+	if (precision != gpu_preset_level::ultra && !g_cfg.video.disable_native_float16)
 	{
 		decompiler.device_props.has_native_half_support = pdev->get_shader_types_support().allow_float16;
 	}

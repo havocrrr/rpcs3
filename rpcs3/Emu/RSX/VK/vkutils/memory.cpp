@@ -166,7 +166,10 @@ namespace vk
 		// Initialize stats pool
 		std::fill(stats.begin(), stats.end(), VmaBudget{});
 
+		m_use_memory_budget = dev.get_memory_budget_support();
+
 		VmaAllocatorCreateInfo allocatorInfo = {};
+		allocatorInfo.flags = m_use_memory_budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0;
 		allocatorInfo.physicalDevice = pdev;
 		allocatorInfo.device = dev;
 		allocatorInfo.instance = inst;
@@ -324,6 +327,11 @@ namespace vk
 
 	f32 mem_allocator_vma::get_memory_usage()
 	{
+		if (m_use_memory_budget)
+		{
+			vmaSetCurrentFrameIndex(m_allocator, ++m_budget_frame_idx);
+		}
+
 		vmaGetHeapBudgets(m_allocator, stats.data());
 
 		// Filter out the Re-BAR heap

@@ -9,6 +9,7 @@
 #include "Emu/system_config.h"
 #include "Thread.h"
 #include "Utilities/JIT.h"
+#include <bit>
 #include <cfenv>
 
 #ifdef ARCH_ARM64
@@ -30,6 +31,7 @@
 #include "util/dyn_lib.hpp"
 
 DYNAMIC_IMPORT_RENAME("Kernel32.dll", SetThreadDescriptionImport, "SetThreadDescription", HRESULT(HANDLE hThread, PCWSTR lpThreadDescription));
+DYNAMIC_IMPORT_RENAME("Kernel32.dll", SetThreadInformationImport, "SetThreadInformation", BOOL(HANDLE hThread, THREAD_INFORMATION_CLASS ThreadInformationClass, LPVOID ThreadInformation, DWORD ThreadInformationSize));
 
 #else
 #ifndef _GNU_SOURCE
@@ -2776,6 +2778,9 @@ thread_local DECLARE(thread_ctrl::g_tls_this_thread) = nullptr;
 thread_local DECLARE(thread_ctrl::g_tls_error_callback) = nullptr;
 
 DECLARE(thread_ctrl::g_native_core_layout) { native_core_arrangement::undefined };
+DECLARE(thread_ctrl::g_intel_p_cores_mask) { 0 };
+DECLARE(thread_ctrl::g_intel_l3_cores_mask) { 0 };
+DECLARE(thread_ctrl::g_intel_bg_cores_mask) { 0 };
 
 void thread_base::start()
 {
@@ -3604,7 +3609,7 @@ void thread_ctrl::detect_cpu_layout()
 	else if (system_id.find("Intel") != umax)
 	{
 #ifdef _WIN32
-		const LOGICAL_PROCESSOR_RELATIONSHIP relationship = LOGICAL_PROCESSOR_RELATIONSHIP::RelationProcessorCore;
+		const LOGICAL_PROCESSOR_RELATIONSHIP relationship = LOGICAL_PROCESSOR_RELATIONSHIP::RelationAll;
 		DWORD buffer_size = 0;
 
 		// If buffer size is set to 0 bytes, it will be overwritten with the required size
@@ -3629,19 +3634,96 @@ void thread_ctrl::detect_cpu_layout()
 		}
 		else
 		{
-			// Iterate through the buffer until a core with hyperthreading is found
+			struct core_entry
+			{
+				u64 full_mask;
+				u64 primary_mask;
+				u8 efficiency_class;
+			};
+
+			std::vector<core_entry> cores;
+			u64 l3_mask = 0;
+			u8 min_efficiency = 0xFF;
+			u8 max_efficiency = 0;
+			bool has_smt = false;
+
 			auto ptr = reinterpret_cast<uptr>(buffer.data());
 			const uptr end = ptr + buffer_size;
 
 			while (ptr < end)
 			{
 				auto info = reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX *>(ptr);
-				if (info->Relationship == relationship && info->Processor.Flags == LTP_PC_SMT)
+				if (info->Relationship == LOGICAL_PROCESSOR_RELATIONSHIP::RelationProcessorCore)
 				{
-					g_native_core_layout.store(native_core_arrangement::intel_ht);
-					break;
+					if (info->Processor.Flags == LTP_PC_SMT)
+					{
+						has_smt = true;
+					}
+
+					if (info->Processor.GroupCount > 0 && info->Processor.GroupMask[0].Group == 0)
+					{
+						const u64 mask = static_cast<u64>(info->Processor.GroupMask[0].Mask);
+						if (mask != 0)
+						{
+							const u8 eff = info->Processor.EfficiencyClass;
+							min_efficiency = std::min(min_efficiency, eff);
+							max_efficiency = std::max(max_efficiency, eff);
+							cores.push_back({ mask, mask & (0ULL - mask), eff });
+						}
+					}
 				}
+				else if (info->Relationship == LOGICAL_PROCESSOR_RELATIONSHIP::RelationCache)
+				{
+					if (info->Cache.Level == 3 && info->Cache.GroupMask.Group == 0)
+					{
+						l3_mask |= static_cast<u64>(info->Cache.GroupMask.Mask);
+					}
+				}
+
 				ptr += info->Size;
+			}
+
+			const u64 all_cores = process_affinity_mask;
+			const u64 valid_l3_mask = l3_mask & all_cores;
+			const bool has_lpe_non_l3_cores = (valid_l3_mask != 0 && valid_l3_mask != all_cores);
+			const bool is_hybrid = (!cores.empty() && max_efficiency > min_efficiency) || has_lpe_non_l3_cores;
+
+			if (is_hybrid)
+			{
+				u64 p_all_mask = 0;
+				u64 p_primary_mask = 0;
+
+				for (const auto& core : cores)
+				{
+					if (core.efficiency_class == max_efficiency)
+					{
+						// Only count cores connected to L3 if L3 info is present
+						if (valid_l3_mask == 0 || (core.full_mask & valid_l3_mask) != 0)
+						{
+							p_all_mask |= (core.full_mask & all_cores);
+							p_primary_mask |= (core.primary_mask & all_cores);
+						}
+					}
+				}
+
+				const u64 p_selected = (std::popcount(p_primary_mask) >= 6) ? p_primary_mask : p_all_mask;
+				const u64 fast_l3 = (valid_l3_mask != 0) ? valid_l3_mask : all_cores;
+				const u64 non_p = all_cores & ~p_all_mask;
+				const u64 bg_selected = (std::popcount(non_p) >= 4) ? non_p : all_cores;
+
+				g_intel_p_cores_mask.store(p_selected ? p_selected : fast_l3);
+				g_intel_l3_cores_mask.store(fast_l3);
+				g_intel_bg_cores_mask.store(bg_selected);
+				g_native_core_layout.store(native_core_arrangement::intel_hybrid);
+
+				sig_log.notice("Detected Intel hybrid CPU topology: P-cores=0x%llx (%d), L3-backed=0x%llx (%d), Background=0x%llx (%d)",
+					g_intel_p_cores_mask.load(), std::popcount(g_intel_p_cores_mask.load()),
+					fast_l3, std::popcount(fast_l3),
+					bg_selected, std::popcount(bg_selected));
+			}
+			else if (has_smt)
+			{
+				g_native_core_layout.store(native_core_arrangement::intel_ht);
 			}
 		}
 #else
@@ -3853,10 +3935,67 @@ u64 thread_ctrl::get_affinity_mask(thread_class group)
 				return (0b10101010101010101010101010101010 & all_cores_mask); // Potentially improves performance by mimicking HT off
 			return all_cores_mask;
 		}
+		case native_core_arrangement::intel_hybrid:
+		{
+			const u64 l3_mask = g_intel_l3_cores_mask.load() ? (g_intel_l3_cores_mask.load() & all_cores_mask) : all_cores_mask;
+			const u64 p_mask = g_intel_p_cores_mask.load() ? (g_intel_p_cores_mask.load() & all_cores_mask) : l3_mask;
+			const u64 ppu_rsx_mask = (std::popcount(p_mask) >= 4) ? p_mask : l3_mask;
+
+			u64 spu_mask = l3_mask;
+			if (g_cfg.core.thread_scheduler == thread_scheduler_mode::alt)
+			{
+				const u64 l3_e_cores = l3_mask & ~p_mask;
+				if (std::popcount(l3_e_cores) >= 4)
+				{
+					spu_mask = l3_e_cores;
+				}
+			}
+
+			switch (group)
+			{
+			default:
+			case thread_class::general:
+				return all_cores_mask;
+			case thread_class::rsx:
+			case thread_class::ppu:
+				return ppu_rsx_mask;
+			case thread_class::spu:
+				return spu_mask;
+			}
+		}
 		}
 	}
 
 	return -1;
+}
+
+u64 thread_ctrl::get_background_affinity_mask()
+{
+	detect_cpu_layout();
+
+	if (g_native_core_layout == native_core_arrangement::intel_hybrid)
+	{
+		if (const u64 bg_mask = g_intel_bg_cores_mask.load() & process_affinity_mask)
+		{
+			return bg_mask;
+		}
+	}
+
+	return process_affinity_mask;
+}
+
+void thread_ctrl::disable_power_throttling()
+{
+#if defined(_WIN32) && defined(THREAD_POWER_THROTTLING_CURRENT_VERSION)
+	if (SetThreadInformationImport)
+	{
+		THREAD_POWER_THROTTLING_STATE throttling_state{};
+		throttling_state.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+		throttling_state.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+		throttling_state.StateMask = 0;
+		SetThreadInformationImport(GetCurrentThread(), ThreadPowerThrottling, &throttling_state, sizeof(throttling_state));
+	}
+#endif
 }
 
 void thread_ctrl::set_native_priority(int priority)
@@ -3869,6 +4008,11 @@ void thread_ctrl::set_native_priority(int priority)
 		native_priority = THREAD_PRIORITY_ABOVE_NORMAL;
 	if (priority < 0)
 		native_priority = THREAD_PRIORITY_BELOW_NORMAL;
+
+	if (priority >= 0)
+	{
+		disable_power_throttling();
+	}
 
 	if (!SetThreadPriority(_this_thread, native_priority))
 	{

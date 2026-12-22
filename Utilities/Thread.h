@@ -13,7 +13,8 @@ enum class native_core_arrangement : u32
 	undefined,
 	generic,
 	intel_ht,
-	amd_ccx
+	amd_ccx,
+	intel_hybrid
 };
 
 enum class thread_class : u32
@@ -206,6 +207,9 @@ class thread_ctrl final
 
 	// Target cpu core layout
 	static atomic_t<native_core_arrangement> g_native_core_layout;
+	static atomic_t<u64> g_intel_p_cores_mask;
+	static atomic_t<u64> g_intel_l3_cores_mask;
+	static atomic_t<u64> g_intel_bg_cores_mask;
 
 	friend class thread_base;
 
@@ -329,6 +333,12 @@ public:
 
 	// Returns a core affinity mask. Set whether to generate the high priority set or not
 	static u64 get_affinity_mask(thread_class group);
+
+	// Returns a core affinity mask suitable for background compiler workers (E-cores / LP-E cores on Intel hybrid CPUs)
+	static u64 get_background_affinity_mask();
+
+	// Disables OS execution-speed power throttling (Windows 11 EcoQoS) on performance-critical emulation threads
+	static void disable_power_throttling();
 
 	// Sets the native thread priority
 	static void set_native_priority(int priority);
